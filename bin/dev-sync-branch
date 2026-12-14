@@ -1,0 +1,63 @@
+#!/bin/bash
+set -euo pipefail
+IFS=$'\n\t'
+
+# help: Open a PR bringing a branch up to date with main (or master)
+#
+# Usage:
+#   dev-sync-branch branch
+#
+# Run inside a repo checkout. Points a sync/main-into-<branch> branch at the remote main (or
+# master, if there is no main) and opens a PR from it into the given branch, eg after deploying
+# ce, run `dev-sync-branch dev` to bring dev back in line with main.
+#
+# Does nothing if the branch already has everything in main, or if a sync PR is already open (so
+# any conflict fixes pushed to it are not overwritten).
+
+# Prints the help block above
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    sed -n -e "/^# help: /,/^$/{s/^# \{0,1\}//; s/^help: //; p;}" "$0"
+    exit 0
+fi
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: dev-sync-branch branch"
+    exit 1
+fi
+
+TARGET_BRANCH="$1"
+
+# Check the remote for main or master (as default is typically dev)
+if git ls-remote --exit-code --heads origin main >/dev/null; then
+    MAIN_BRANCH="main"
+elif git ls-remote --exit-code --heads origin master >/dev/null; then
+    MAIN_BRANCH="master"
+else
+    echo "Neither main nor master exists on origin."
+    exit 1
+fi
+
+SYNC_BRANCH="sync/$MAIN_BRANCH-into-$TARGET_BRANCH"
+
+git fetch origin "$MAIN_BRANCH" "$TARGET_BRANCH"
+
+MISSING_COMMITS=$(git rev-list --count "origin/$TARGET_BRANCH..origin/$MAIN_BRANCH")
+if [ "$MISSING_COMMITS" -eq 0 ]; then
+    echo "$TARGET_BRANCH is already up to date with $MAIN_BRANCH."
+    exit 0
+fi
+
+EXISTING_PR=$(gh pr list --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --state open \
+    --json url --jq ".[0].url // empty")
+if [ -n "$EXISTING_PR" ]; then
+    echo "Sync PR is already open, leaving it alone: $EXISTING_PR"
+    exit 0
+fi
+
+git push --force origin "origin/$MAIN_BRANCH:refs/heads/$SYNC_BRANCH"
+
+gh pr create \
+    --base "$TARGET_BRANCH" \
+    --head "$SYNC_BRANCH" \
+    --title "Sync $TARGET_BRANCH with $MAIN_BRANCH" \
+    --body "Brings \`$TARGET_BRANCH\` up to date with \`$MAIN_BRANCH\`."
