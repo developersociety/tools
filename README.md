@@ -36,3 +36,4 @@ $ dev-clone --help
 | `dev-update-aws-config` | Rewrite `~/.aws/config` from the 1Password template | 1Password CLI (`op`)            |
 | `dev-unlock-server`     | Unlock the encrypted root filesystem on a server    | 1Password CLI (`op`)            |
 | `dev-archive-repo`      | Mirror a repo to the archive server                 |                                 |
+| `dev-sync-branch`       | Open a PR syncing a branch with main or master      | GitHub CLI (`gh`)               |
