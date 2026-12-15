@@ -2,17 +2,18 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-# help: Open a PR bringing a branch up to date with main (or master)
+# help: Open a PR bringing a branch up to date with another (main or master by default)
 #
 # Usage:
-#   dev-sync-branch branch
+#   dev-sync-branch [source:]target
 #
-# Run inside a repo checkout. Points a sync/main-into-<branch> branch at the remote main (or
-# master, if there is no main) and opens a PR from it into the given branch, eg after deploying
-# ce, run `dev-sync-branch dev` to bring dev back in line with main.
+# Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source
+# branch and opens a PR from it into the target, eg after deploying ce, run `dev-sync-branch dev`
+# to bring dev back in line with main. Without a source, it uses main (or master, if there is no
+# main). Like `git push`, `dev-sync-branch ce:dev` syncs ce into dev instead.
 #
-# Does nothing if the branch already has everything in main, or if a sync PR is already open (so
-# any conflict fixes pushed to it are not overwritten).
+# Does nothing if the target already has everything in the source, or if a sync PR is already
+# open (so any conflict fixes pushed to it are not overwritten).
 
 # Prints the help block above
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -21,29 +22,47 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 fi
 
 if [ "$#" -ne 1 ]; then
-    echo "Usage: dev-sync-branch branch"
+    echo "Usage: dev-sync-branch [source:]target"
     exit 1
 fi
 
-TARGET_BRANCH="$1"
+REFSPEC_ARG="$1"
 
-# Check the remote for main or master (as default is typically dev)
-if git ls-remote --exit-code --heads origin main >/dev/null; then
-    MAIN_BRANCH="main"
-elif git ls-remote --exit-code --heads origin master >/dev/null; then
-    MAIN_BRANCH="master"
-else
-    echo "Neither main nor master exists on origin."
+case "$REFSPEC_ARG" in
+    *:*)
+        SOURCE_BRANCH=$(echo "$REFSPEC_ARG" | cut -d ":" -f 1)
+        TARGET_BRANCH=$(echo "$REFSPEC_ARG" | cut -d ":" -f 2)
+        ;;
+    *)
+        SOURCE_BRANCH=""
+        TARGET_BRANCH="$REFSPEC_ARG"
+        ;;
+esac
+
+if [ -z "$TARGET_BRANCH" ]; then
+    echo "Usage: dev-sync-branch [source:]target"
     exit 1
 fi
 
-SYNC_BRANCH="sync/$MAIN_BRANCH-into-$TARGET_BRANCH"
+# With no source given, check the remote for main or master (as default is typically dev)
+if [ -z "$SOURCE_BRANCH" ]; then
+    if git ls-remote --exit-code --heads origin main >/dev/null; then
+        SOURCE_BRANCH="main"
+    elif git ls-remote --exit-code --heads origin master >/dev/null; then
+        SOURCE_BRANCH="master"
+    else
+        echo "Neither main nor master exists on origin."
+        exit 1
+    fi
+fi
 
-git fetch origin "$MAIN_BRANCH" "$TARGET_BRANCH"
+SYNC_BRANCH="sync/$SOURCE_BRANCH-into-$TARGET_BRANCH"
 
-MISSING_COMMITS=$(git rev-list --count "origin/$TARGET_BRANCH..origin/$MAIN_BRANCH")
+git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
+
+MISSING_COMMITS=$(git rev-list --count "origin/$TARGET_BRANCH..origin/$SOURCE_BRANCH")
 if [ "$MISSING_COMMITS" -eq 0 ]; then
-    echo "$TARGET_BRANCH is already up to date with $MAIN_BRANCH."
+    echo "$TARGET_BRANCH is already up to date with $SOURCE_BRANCH."
     exit 0
 fi
 
@@ -54,10 +73,10 @@ if [ -n "$EXISTING_PR" ]; then
     exit 0
 fi
 
-git push --force origin "origin/$MAIN_BRANCH:refs/heads/$SYNC_BRANCH"
+git push --force origin "origin/$SOURCE_BRANCH:refs/heads/$SYNC_BRANCH"
 
 gh pr create \
     --base "$TARGET_BRANCH" \
     --head "$SYNC_BRANCH" \
-    --title "Sync $TARGET_BRANCH with $MAIN_BRANCH" \
-    --body "Brings \`$TARGET_BRANCH\` up to date with \`$MAIN_BRANCH\`."
+    --title "Sync $TARGET_BRANCH with $SOURCE_BRANCH" \
+    --body "Brings \`$TARGET_BRANCH\` up to date with \`$SOURCE_BRANCH\`."
