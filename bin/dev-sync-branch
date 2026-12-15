@@ -9,8 +9,8 @@ IFS=$'\n\t'
 #
 # Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source,
 # opens a PR from it into the target listing the PRs it brings in, then merges the target into
-# the sync branch so the PR is up to date. eg after deploying ce, run `dev-sync-branch dev` to
-# bring dev back in line with main.
+# the sync branch so the PR is up to date, and merges it (with auto-merge, if the repo allows
+# it). eg after deploying ce, run `dev-sync-branch dev` to bring dev back in line with main.
 #
 # Without a source, it uses main (or master, if there is no main). Like `git push`,
 # `dev-sync-branch ce:dev` syncs ce into dev instead.
@@ -95,4 +95,13 @@ $MERGED_PRS"
 if ! gh pr update-branch "$SYNC_BRANCH"; then
     echo "Merging $TARGET_BRANCH into $SYNC_BRANCH conflicts, so resolve it in the PR."
     exit 1
+fi
+
+# Merges the PR, which closes it and deletes the sync branch. With auto-merge, that waits for its
+# checks and approvals to pass.
+AUTO_MERGE_ALLOWED=$(gh api "repos/{owner}/{repo}" --jq ".allow_auto_merge")
+if [ "$AUTO_MERGE_ALLOWED" = "true" ]; then
+    gh pr merge --auto --merge --delete-branch "$SYNC_BRANCH"
+else
+    gh pr merge --merge --delete-branch "$SYNC_BRANCH"
 fi
