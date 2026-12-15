@@ -7,13 +7,15 @@ IFS=$'\n\t'
 # Usage:
 #   dev-sync-branch [source:]target
 #
-# Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source
-# branch and opens a PR from it into the target, eg after deploying ce, run `dev-sync-branch dev`
-# to bring dev back in line with main. Without a source, it uses main (or master, if there is no
-# main). Like `git push`, `dev-sync-branch ce:dev` syncs ce into dev instead.
+# Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source,
+# and opens a PR from it into the target listing the PRs it brings in. eg after deploying ce, run
+# `dev-sync-branch dev` to bring dev back in line with main.
+#
+# Without a source, it uses main (or master, if there is no main). Like `git push`,
+# `dev-sync-branch ce:dev` syncs ce into dev instead.
 #
 # Does nothing if the target already has everything in the source, or if a sync PR is already
-# open (so any conflict fixes pushed to it are not overwritten).
+# open (so any fixes pushed to it are not overwritten).
 
 # Prints the help block above
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -73,10 +75,16 @@ if [ -n "$EXISTING_PR" ]; then
     exit 0
 fi
 
+# PR numbers from the merge (or squash) commits that the target is missing
+MERGED_PRS=$(git log --first-parent --format="%s" "origin/$TARGET_BRANCH..origin/$SOURCE_BRANCH" |
+    grep -o "#[0-9]\+" | sed -e "s/^/- /" || true)
+
 git push --force origin "origin/$SOURCE_BRANCH:refs/heads/$SYNC_BRANCH"
 
 gh pr create \
     --base "$TARGET_BRANCH" \
     --head "$SYNC_BRANCH" \
     --title "Sync $TARGET_BRANCH with $SOURCE_BRANCH" \
-    --body "Brings \`$TARGET_BRANCH\` up to date with \`$SOURCE_BRANCH\`."
+    --body "Brings \`$TARGET_BRANCH\` up to date with \`$SOURCE_BRANCH\`, which includes:
+
+$MERGED_PRS"
