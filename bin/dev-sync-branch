@@ -8,14 +8,16 @@ IFS=$'\n\t'
 #   dev-sync-branch [source:]target
 #
 # Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source,
-# and opens a PR from it into the target listing the PRs it brings in. eg after deploying ce, run
-# `dev-sync-branch dev` to bring dev back in line with main.
+# opens a PR from it into the target listing the PRs it brings in, then merges the target into
+# the sync branch so the PR is up to date. eg after deploying ce, run `dev-sync-branch dev` to
+# bring dev back in line with main.
 #
 # Without a source, it uses main (or master, if there is no main). Like `git push`,
 # `dev-sync-branch ce:dev` syncs ce into dev instead.
 #
 # Does nothing if the target already has everything in the source, or if a sync PR is already
-# open (so any fixes pushed to it are not overwritten).
+# open (so any fixes pushed to it are not overwritten). If the merge conflicts, it says so,
+# for resolving in the PR.
 
 # Prints the help block above
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -88,3 +90,9 @@ gh pr create \
     --body "Brings \`$TARGET_BRANCH\` up to date with \`$SOURCE_BRANCH\`, which includes:
 
 $MERGED_PRS"
+
+# Merges the target into the sync branch (GitHub's "Update branch"), so the PR isn't out of date
+if ! gh pr update-branch "$SYNC_BRANCH"; then
+    echo "Merging $TARGET_BRANCH into $SYNC_BRANCH conflicts, so resolve it in the PR."
+    exit 1
+fi
