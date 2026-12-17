@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+# help: Open a PR bringing a branch up to date with another (main or master by default)
+#
+# Usage:
+#   dev-sync-branch [source:]target
+#
+# Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source,
+# merges the target into it so it's up to date, opens a PR from it into the target listing the
+# PRs it brings in, and merges that PR (with auto-merge, if the repo allows it). eg after
+# deploying ce, run `dev-sync-branch dev` to bring dev back in line with main.
+#
+# Without a source, it uses main (or master, if there is no main). Like `git push`,
+# `dev-sync-branch ce:dev` syncs ce into dev instead.
+#
+# Does nothing if the target already has everything in the source, or if a sync PR is already
+# open (so any fixes pushed to it are not overwritten). If the merge conflicts, it says so,
+# for resolving in the PR.
+
+# Prints the help block above
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    sed -n -e "/^# help: /,/^$/{s/^# \{0,1\}//; s/^help: //; p;}" "$0"
+    exit 0
+fi
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: dev-sync-branch [source:]target"
+    exit 1
+fi
+
+REFSPEC_ARG="$1"
+
+case "$REFSPEC_ARG" in
+    *:*)
+        SOURCE_BRANCH=$(echo "$REFSPEC_ARG" | cut -d ":" -f 1)
+        TARGET_BRANCH=$(echo "$REFSPEC_ARG" | cut -d ":" -f 2)
+        ;;
+    *)
+        SOURCE_BRANCH=""
+        TARGET_BRANCH="$REFSPEC_ARG"
+        ;;
+esac
+
+if [ -z "$TARGET_BRANCH" ]; then
+    echo "Usage: dev-sync-branch [source:]target"
+    exit 1
+fi
+
+# With no source given, check the remote for main or master (as default is typically dev)
+if [ -z "$SOURCE_BRANCH" ]; then
+    if git ls-remote --exit-code --heads origin main >/dev/null; then
+        SOURCE_BRANCH="main"
+    elif git ls-remote --exit-code --heads origin master >/dev/null; then
+        SOURCE_BRANCH="master"
+    else
+        echo "Neither main nor master exists on origin."
+        exit 1
+    fi
+fi
+
+SYNC_BRANCH="sync/$SOURCE_BRANCH-into-$TARGET_BRANCH"
+
+git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
+
+MISSING_COMMITS=$(git rev-list --count "origin/$TARGET_BRANCH..origin/$SOURCE_BRANCH")
+if [ "$MISSING_COMMITS" -eq 0 ]; then
+    echo "$TARGET_BRANCH is already up to date with $SOURCE_BRANCH."
+    exit 0
+fi
+
+EXISTING_PR=$(gh pr list --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --state open \
+    --json url --jq ".[0].url // empty")
+if [ -n "$EXISTING_PR" ]; then
+    echo "Sync PR is already open, leaving it alone: $EXISTING_PR"
+    exit 0
+fi
+
+# PR numbers from the merge (or squash) commits that the target is missing
+MERGED_PRS=$(git log --first-parent --format="%s" "origin/$TARGET_BRANCH..origin/$SOURCE_BRANCH" |
+    grep -o "#[0-9]\+" | sed -e "s/^/- /" || true)
+
+git push --force origin "origin/$SOURCE_BRANCH:refs/heads/$SYNC_BRANCH"
+
+# Merges the target into the sync branch on GitHub before the PR exists, so the PR opens up to
+# date. Fails on a conflict, which then gets resolved in the PR.
+MERGE_CONFLICTS="false"
+if ! gh api "repos/{owner}/{repo}/merges" -f base="$SYNC_BRANCH" -f head="$TARGET_BRANCH" \
+    -f commit_message="Merge $TARGET_BRANCH into $SYNC_BRANCH" >/dev/null; then
+    MERGE_CONFLICTS="true"
+fi
+
+gh pr create \
+    --base "$TARGET_BRANCH" \
+    --head "$SYNC_BRANCH" \
+    --title "Sync $TARGET_BRANCH with $SOURCE_BRANCH" \
+    --body "Brings \`$TARGET_BRANCH\` up to date with \`$SOURCE_BRANCH\`, which includes:
+
+$MERGED_PRS"
+
+if [ "$MERGE_CONFLICTS" = "true" ]; then
+    echo "Merging $TARGET_BRANCH into $SYNC_BRANCH conflicts, so resolve it in the PR."
+    exit 1
+fi
+
+# Merges the PR, which closes it and deletes the sync branch. With auto-merge, that waits for its
+# checks and approvals to pass.
+AUTO_MERGE_ALLOWED=$(gh api "repos/{owner}/{repo}" --jq ".allow_auto_merge")
+if [ "$AUTO_MERGE_ALLOWED" = "true" ]; then
+    gh pr merge --auto --merge --delete-branch "$SYNC_BRANCH"
+else
+    gh pr merge --merge --delete-branch "$SYNC_BRANCH"
+fi
