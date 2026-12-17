@@ -8,9 +8,9 @@ IFS=$'\n\t'
 #   dev-sync-branch [source:]target
 #
 # Run inside a repo checkout. Points a sync/<source>-into-<target> branch at the remote source,
-# opens a PR from it into the target listing the PRs it brings in, then merges the target into
-# the sync branch so the PR is up to date, and merges it (with auto-merge, if the repo allows
-# it). eg after deploying ce, run `dev-sync-branch dev` to bring dev back in line with main.
+# merges the target into it so it's up to date, opens a PR from it into the target listing the
+# PRs it brings in, and merges that PR (with auto-merge, if the repo allows it). eg after
+# deploying ce, run `dev-sync-branch dev` to bring dev back in line with main.
 #
 # Without a source, it uses main (or master, if there is no main). Like `git push`,
 # `dev-sync-branch ce:dev` syncs ce into dev instead.
@@ -83,6 +83,14 @@ MERGED_PRS=$(git log --first-parent --format="%s" "origin/$TARGET_BRANCH..origin
 
 git push --force origin "origin/$SOURCE_BRANCH:refs/heads/$SYNC_BRANCH"
 
+# Merges the target into the sync branch on GitHub before the PR exists, so the PR opens up to
+# date. Fails on a conflict, which then gets resolved in the PR.
+MERGE_CONFLICTS="false"
+if ! gh api "repos/{owner}/{repo}/merges" -f base="$SYNC_BRANCH" -f head="$TARGET_BRANCH" \
+    -f commit_message="Merge $TARGET_BRANCH into $SYNC_BRANCH" >/dev/null; then
+    MERGE_CONFLICTS="true"
+fi
+
 gh pr create \
     --base "$TARGET_BRANCH" \
     --head "$SYNC_BRANCH" \
@@ -91,8 +99,7 @@ gh pr create \
 
 $MERGED_PRS"
 
-# Merges the target into the sync branch (GitHub's "Update branch"), so the PR isn't out of date
-if ! gh pr update-branch "$SYNC_BRANCH"; then
+if [ "$MERGE_CONFLICTS" = "true" ]; then
     echo "Merging $TARGET_BRANCH into $SYNC_BRANCH conflicts, so resolve it in the PR."
     exit 1
 fi
